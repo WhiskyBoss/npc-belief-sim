@@ -1,0 +1,296 @@
+<!doctype html><html lang="zh-Hant"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>NPC 信念模擬 NPC Belief Simulation</title>
+<style>
+*{box-sizing:border-box}body{margin:0;font-family:system-ui,-apple-system,"Noto Sans TC",sans-serif;background:#0c1a1a;color:#e6f2f2}
+header,main,footer{max-width:1150px;margin:auto;padding:16px}h1{margin:4px 0;font-size:clamp(24px,5vw,40px)}.sub{color:#9fc0c0;line-height:1.65}
+.card{background:#14302f;border:1px solid #24514e;border-radius:16px;padding:16px;margin-bottom:14px}
+.cols{display:grid;grid-template-columns:1.5fr 1fr;gap:14px}@media(max-width:840px){.cols{grid-template-columns:1fr}}
+canvas{width:100%;height:auto;background:#08201f;border-radius:12px;display:block}
+label{font-size:13px;display:grid;gap:5px;color:#cfe8e6}input,select,button{font:inherit;border-radius:10px;border:1px solid #2f6b66;padding:9px;background:#0c1a1a;color:#e6f2f2}
+button{background:#f59e0b;color:#111;font-weight:700;border:0;cursor:pointer}button.secondary{background:#24514e;color:#e6f2f2}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:10px}.row{display:flex;flex-wrap:wrap;gap:8px;margin-top:12px}
+.stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:10px}.stat{background:#08201f;border-radius:12px;padding:12px}.stat b{font-size:21px;display:block}.stat span{color:#9fc0c0;font-size:12px}
+table{width:100%;border-collapse:collapse;font-size:13px}td,th{border-bottom:1px solid #24514e;padding:6px;text-align:left;vertical-align:top}
+.badge{display:inline-block;padding:2px 8px;border-radius:99px;background:#24514e;font-size:12px}.false{background:#7f1d1d}.true{background:#14532d}
+#log{max-height:240px;overflow:auto;line-height:1.65;font-size:13px}footer{color:#9fc0c0;font-size:13px;line-height:1.7}code{color:#fbbf24}
+</style></head><body>
+<header><h1>🧠 NPC 信念模擬</h1><p class="sub">NPC Belief Simulation — 信念–慾望–意圖（BDI）模型 + 錯誤信念（false belief）推理 + 謠言在社交圖上傳播與變形 + 二階信念（「A 認為 B 相信什麼」）。教學模型：參數為示意範例，不代表真實人類心理。</p></header>
+<main>
+<section class="card"><h2>模擬設定</h2><div class="grid">
+<label>隨機種子<input id="seed" type="number" value="7"></label>
+<label>NPC 數量<input id="count" type="number" value="10" min="4" max="24"></label>
+<label>信任門檻（0–1）<input id="trust" type="number" value="0.35" step="0.05" min="0" max="1"></label>
+<label>謠言變形率（0–1）<input id="deform" type="number" value="0.25" step="0.05" min="0" max="1"></label>
+<label>選取 NPC<select id="agentSel"></select></label>
+</div><div class="row">
+<button id="step">▶ 推進 1 tick</button><button id="step10" class="secondary">推進 10 tick</button>
+<button id="reset" class="secondary">重新初始化</button>
+<button id="moveTreasure" class="secondary">🕵️ 秘密移動寶藏（製造錯誤信念）</button>
+<button id="rumor" class="secondary">📣 散播謠言：橋不安全</button>
+<button id="truth" class="secondary">📢 公告真相（全員觀察）</button>
+</div><p id="worldTruth" role="status"></p></section>
+<div class="cols">
+<section class="card"><h2>社交圖（綠＝信念正確、紅＝持有錯誤信念、黃＝不確定）</h2>
+<canvas id="graph" width="760" height="520"></canvas>
+<div class="stats" style="margin-top:12px">
+<div class="stat"><b id="sTick">0</b><span>tick</span></div>
+<div class="stat"><b id="sAcc">—</b><span>平均信念準確率</span></div>
+<div class="stat"><b id="sFalse">—</b><span>持有錯誤信念人數</span></div>
+<div class="stat"><b id="sSecond">—</b><span>二階信念準確率</span></div>
+</div>
+<h3>準確率歷史</h3><canvas id="chart" width="760" height="180"></canvas></section>
+<section class="card"><h2 id="agentTitle">NPC 詳情</h2><div id="agentDetail"></div>
+<h3>事件紀錄</h3><div id="log"></div></section>
+</div>
+<section class="card"><h2>模型說明</h2><p class="sub">
+<b>信念 Belief</b>：每個 NPC 對每個命題持有「相信的值 + 信心 + 來源」。直接觀察信心最高，聽來的謠言信心打折且可能變形（地點漂移到鄰近地點、布林翻轉、數值誇大）；令人警戒的信念（如「橋不安全」）因負面偏誤較易被傳播，直接觀察形成的信念較難被謠言推翻、但會被反覆衝擊侵蝕信心；NPC 只查證自己計畫涉及的命題——相信橋不安全的人永遠不過橋、也就永遠不會發現真相（迴避陷阱）。<br>
+<b>慾望 Desire</b>：財富／安全／社交權重（人格）。<b>意圖 Intention</b>：以信念×慾望計算各行動效用後承諾的計畫；信念改變使效用大幅變化時才重新考慮（意圖承諾）。<br>
+<b>二階信念</b>：每位 NPC 維護「我認為對方相信什麼」的模型，交談時更新；可用來預測對方行動（例如預測對方會去哪找寶藏）。</p></section>
+</main>
+<footer>免責聲明：本網站為非營利教育用途之教學模型與示意範例，BDI 與謠言參數皆為簡化設定，不構成心理學、社會學或任何專業建議。所有運算皆在本機瀏覽器完成，不蒐集個人資料。</footer>
+<script>
+"use strict";
+function createRng(seed){let a=(seed>>>0)||1;return function(){a|=0;a=a+0x6D2B79F5|0;let t=Math.imul(a^a>>>15,1|a);t=t+Math.imul(t^t>>>7,61|t)^t;return((t^t>>>14)>>>0)/4294967296}}
+const clamp=(v,a,b)=>Math.max(a,Math.min(b,v));
+const PLACES=["洞穴","森林","湖邊","遺跡"];
+const PROPS=[
+ {key:"treasure",label:"寶藏地點",type:"place"},
+ {key:"bridge_safe",label:"橋是否安全",type:"bool"},
+ {key:"festival_day",label:"祭典日期（日）",type:"number"}];
+const NAMES=["阿青","小梅","老陳","阿哲","小芬","大牛","阿珍","小凱","阿蘭","老吳","小玉","阿宏","小萍","阿義","小慧","老林","阿珠","小翔","阿娟","老周","小琪","阿明","小雪","老高"];
+function deformValue(prop,value,rng,deformRate){
+ if(rng()>=deformRate)return{value,deformed:false};
+ if(prop.type==="place"){const i=PLACES.indexOf(value);const dir=rng()<0.5?-1:1;
+  const ni=clamp(i+dir,0,PLACES.length-1);return{value:PLACES[ni===i?clamp(i-dir,0,PLACES.length-1):ni],deformed:true}}
+ if(prop.type==="bool")return{value:!value,deformed:true};
+ // number: exaggerate / drift
+ return{value:Math.max(1,Math.round(value+(rng()<0.5?-1:1)*(1+Math.floor(rng()*3)))),deformed:true}}
+function createWorld(opts){opts=opts||{};const rng=createRng(opts.seed==null?7:opts.seed);
+ const count=clamp(opts.count||10,2,24);
+ const truth={treasure:"洞穴",bridge_safe:true,festival_day:15};
+ const agents=[];
+ for(let i=0;i<count;i++){
+  const ang=i/count*Math.PI*2;
+  const beliefs={};
+  for(const p of PROPS){ // most start knowing truth, some uncertain/wrong
+   const r=rng();
+   if(r<0.65)beliefs[p.key]={value:truth[p.key],confidence:0.85+rng()*0.15,source:"觀察"};
+   else if(r<0.85)beliefs[p.key]={value:truth[p.key],confidence:0.4+rng()*0.3,source:"聽說"};
+   else{const d=deformValue(p,truth[p.key],rng,1);
+     beliefs[p.key]={value:d.value,confidence:0.45+rng()*0.3,source:"謠言"}}}
+  agents.push({id:i,name:NAMES[i%NAMES.length],
+   x:380+Math.cos(ang)*250,y:260+Math.sin(ang)*185,
+   desires:{wealth:+(0.3+rng()*0.7).toFixed(2),safety:+(0.3+rng()*0.7).toFixed(2),social:+(0.2+rng()*0.8).toFixed(2)},
+   trust:+(0.4+rng()*0.6).toFixed(2),gossip:+(0.3+rng()*0.7).toFixed(2),
+   beliefs,secondOrder:{},intention:null,lastAction:"idle"})}
+ // social graph: ring + random shortcuts, undirected
+ const edges=[];const has=(a,b)=>edges.some(e=>(e[0]===a&&e[1]===b)||(e[0]===b&&e[1]===a));
+ for(let i=0;i<count;i++){const j=(i+1)%count;if(!has(i,j))edges.push([i,j])}
+ for(let i=0;i<count;i++){const j=Math.floor(rng()*count);
+  if(j!==i&&!has(i,j)&&rng()<0.55)edges.push([i,j])}
+ const world={tick:0,rng,truth,agents,edges,
+  trustThreshold:opts.trustThreshold==null?0.35:opts.trustThreshold,
+  deformRate:opts.deformRate==null?0.25:opts.deformRate,
+  log:[],history:[]};
+ agents.forEach(a=>{a.intention=deliberate(world,a)});
+ world.history.push(metrics(world));
+ log(world,"世界初始化：寶藏在"+truth.treasure+"，橋安全，祭典在 "+truth.festival_day+" 日。");
+ return world}
+function log(world,msg){world.log.push("[t"+world.tick+"] "+msg);if(world.log.length>300)world.log.shift()}
+function neighbors(world,id){const out=[];for(const[a,b]of world.edges){if(a===id)out.push(b);if(b===id)out.push(a)}return out}
+function beliefCorrect(world,agent,key){return agent.beliefs[key].value===world.truth[key]}
+function falseBeliefAgents(world,key){return world.agents.filter(a=>!beliefCorrect(world,a,key))}
+function accuracy(world){let ok=0,total=0;
+ for(const a of world.agents)for(const p of PROPS){total++;if(beliefCorrect(world,a,p.key))ok++}
+ return total?ok/total:0}
+function secondOrderAccuracy(world){let ok=0,total=0;
+ for(const a of world.agents)for(const otherId in a.secondOrder){
+  const other=world.agents[+otherId];if(!other)continue;
+  for(const key in a.secondOrder[otherId]){total++;
+   if(a.secondOrder[otherId][key].value===other.beliefs[key].value)ok++}}
+ return total?ok/total:null}
+function metrics(world){return{tick:world.tick,accuracy:+accuracy(world).toFixed(4),
+ falseCount:world.agents.filter(a=>PROPS.some(p=>!beliefCorrect(world,a,p.key))).length,
+ secondOrder:secondOrderAccuracy(world)}}
+// ---- BDI deliberation: utility = f(beliefs, desires) ----
+function actionUtilities(world,agent){
+ const b=agent.beliefs,d=agent.desires;
+ const bridgeRisk=b.bridge_safe.value?0.05:0.8; // believed risk
+ return[
+  {action:"seek_treasure",label:"去"+b.treasure.value+"找寶藏",
+   utility:+(d.wealth*2*b.treasure.confidence-d.safety*bridgeRisk).toFixed(3)},
+  {action:"cross_bridge",label:"過橋去市集",
+   utility:+(d.wealth*0.8+d.social*0.4-d.safety*bridgeRisk*1.6).toFixed(3)},
+  {action:"stay_home",label:"待在家（安全）",
+   utility:+(d.safety*0.9).toFixed(3)},
+  {action:"socialize",label:"找鄰居聊天",
+   utility:+(d.social*1.1).toFixed(3)},
+  {action:"prepare_festival",label:"準備 "+b.festival_day.value+" 日的祭典",
+   utility:+(d.social*0.7*b.festival_day.confidence).toFixed(3)}]}
+function deliberate(world,agent){const utils=actionUtilities(world,agent)
+ .slice().sort((a,b)=>b.utility-a.utility);return utils[0]}
+function reconsider(world,agent){const best=deliberate(world,agent);
+ // intention commitment: only switch if clearly better (>0.25)
+ if(!agent.intention||best.utility>agent.intention.utility+0.25||
+    best.action===agent.intention.action){
+  const changed=!agent.intention||agent.intention.action!==best.action;
+  agent.intention=best;return changed}
+ return false}
+function predictOtherAction(world,observer,otherId){
+ // use second-order beliefs to simulate what observer thinks other will do
+ const model=observer.secondOrder[otherId];if(!model)return null;
+ const other=world.agents[otherId];
+ const ghost={beliefs:{},desires:other.desires};
+ for(const p of PROPS)ghost.beliefs[p.key]=model[p.key]||other.beliefs[p.key];
+ return deliberate(world,ghost)}
+// ---- belief update / rumor ----
+function receiveMessage(world,receiver,sender,propKey,claimedValue,claimedConfidence){
+ const prop=PROPS.find(p=>p.key===propKey);
+ const trustInSender=clamp(receiver.trust*(sender?0.6+sender.gossip*0.4:1),0,1);
+ if(trustInSender<world.trustThreshold)return{accepted:false,reason:"信任不足"};
+ const incoming=claimedConfidence*(0.45+0.55*trustInSender);
+ const cur=receiver.beliefs[propKey];
+ // update second-order: receiver now believes sender believes claimedValue
+ if(sender){receiver.secondOrder[sender.id]=receiver.secondOrder[sender.id]||{};
+  receiver.secondOrder[sender.id][propKey]={value:claimedValue,confidence:0.9}}
+ if(cur.value===claimedValue){cur.confidence=clamp(cur.confidence+(1-cur.confidence)*incoming*0.5,0,1);
+  return{accepted:true,changed:false}}
+ let resistance=(cur.source==="謠言源頭")?0.95:(cur.source==="觀察")?0.8:0.65;
+ // negativity asymmetry: alarming claims are accepted more readily than reassurance
+ if(propKey==="bridge_safe")resistance*=claimedValue===false?0.7:1.35;
+ if(incoming>cur.confidence*resistance){receiver.beliefs[propKey]={value:claimedValue,
+   confidence:clamp(incoming,0.05,0.95),source:sender?("聽"+sender.name+"說"):"公告"};
+  return{accepted:true,changed:true}}
+ // conflicting but not convincing: erode confidence
+ cur.confidence=clamp(cur.confidence-0.18*Math.max(0.1,1.1-cur.confidence),0.05,1);
+ return{accepted:true,changed:false,doubted:true}}
+function spreadRumor(world,sender,receiver){
+ // salience: alarming beliefs spread preferentially (negativity bias, 示意)
+ const weights=PROPS.map(p=>p.key==="bridge_safe"&&sender.beliefs[p.key].value===false?3
+   :p.key==="treasure"?2:1);
+ let roll=world.rng()*weights.reduce((a,b)=>a+b,0),key=PROPS[0].key;
+ for(let i=0;i<PROPS.length;i++){roll-=weights[i];if(roll<=0){key=PROPS[i].key;break}}
+ const prop=PROPS.find(p=>p.key===key);
+ const believed=sender.beliefs[key];
+ const d=deformValue(prop,believed.value,world.rng,world.deformRate);
+ const conf=clamp(believed.confidence*(d.deformed?0.88:0.98),0.05,1);
+ const res=receiveMessage(world,receiver,sender,key,d.value,conf);
+ // sender also updates second-order about receiver after talking
+ sender.secondOrder[receiver.id]=sender.secondOrder[receiver.id]||{};
+ sender.secondOrder[receiver.id][key]={value:receiver.beliefs[key].value,confidence:0.7};
+ return{key,from:sender.name,to:receiver.name,claimed:d.value,deformed:d.deformed,...res}}
+function observe(world,agent,key){agent.beliefs[key]={value:world.truth[key],confidence:0.92,source:"觀察"}}
+function secretMoveTreasure(world,newPlace,observers){
+ const old=world.truth.treasure;
+ world.truth.treasure=newPlace||PLACES[(PLACES.indexOf(old)+1)%PLACES.length];
+ (observers||[]).forEach(id=>observe(world,world.agents[id],"treasure"));
+ log(world,"🕵️ 寶藏被秘密從"+old+"移到"+world.truth.treasure+"（僅 "+(observers||[]).length+" 人目擊，其餘持有錯誤信念）");
+ world.agents.forEach(a=>reconsider(world,a));return world.truth.treasure}
+function announceTruth(world){for(const a of world.agents)for(const p of PROPS)observe(world,a,p.key);
+ log(world,"📢 真相公告：全員直接觀察所有命題。");
+ world.agents.forEach(a=>reconsider(world,a))}
+function injectRumor(world,key,value,sourceId){
+ const src=world.agents[sourceId||0];
+ src.beliefs[key]={value,confidence:0.95,source:"謠言源頭"};
+ log(world,"📣 "+src.name+" 開始散播謠言："+key+" = "+value);
+ return src}
+function stepSimulation(world){
+ world.tick++;
+ let talks=0,deformed=0,changed=0;
+ for(const agent of world.agents){
+  if(world.rng()<agent.gossip*0.75){const ns=neighbors(world,agent.id);
+   if(ns.length){const other=world.agents[ns[Math.floor(world.rng()*ns.length)]];
+    const r=spreadRumor(world,agent,other);talks++;
+    if(r.deformed)deformed++;if(r.changed)changed++}}
+  // intention-driven verification: agents only check what their plan touches
+  // (believing the bridge is unsafe -> never cross -> never verify: avoidance trap)
+  const checkKey={seek_treasure:"treasure",cross_bridge:"bridge_safe",
+    prepare_festival:"festival_day"}[agent.intention&&agent.intention.action];
+  if(checkKey&&world.rng()<0.08){const p=PROPS.find(x=>x.key===checkKey);
+   if(!beliefCorrect(world,agent,p.key)){observe(world,agent,p.key);
+    log(world,"👀 "+agent.name+" 執行計畫時親自查證，修正了「"+p.label+"」的信念。")}}
+  agent.lastAction=agent.intention?agent.intention.action:"idle";
+  reconsider(world,agent)}
+ const m=metrics(world);world.history.push(m);
+ log(world,"tick "+world.tick+"：交談 "+talks+" 次，變形 "+deformed+" 次，信念改變 "+changed+" 次，準確率 "+Math.round(m.accuracy*100)+"%。");
+ return m}
+function runSimulation(world,ticks){for(let i=0;i<ticks;i++)stepSimulation(world);return world}
+// ---------- UI ----------
+let world=null,selectedId=0;
+function $(id){return document.getElementById(id)}
+const esc=s=>String(s==null?"":s).replace(/[&<>"]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
+function ctxOf(id){try{const c=$(id);return c&&c.getContext?c.getContext("2d"):null}catch(e){return null}}
+function agentStatus(a){const wrong=PROPS.filter(p=>!beliefCorrect(world,a,p.key)).length;
+ const unsure=PROPS.some(p=>a.beliefs[p.key].confidence<0.5);
+ return wrong?"#ef4444":unsure?"#f59e0b":"#22c55e"}
+function draw(){const ctx=ctxOf("graph");if(!ctx||!world)return;
+ ctx.fillStyle="#08201f";ctx.fillRect(0,0,760,520);
+ ctx.strokeStyle="#2f6b66";ctx.lineWidth=2;
+ for(const[a,b]of world.edges){ctx.beginPath();ctx.moveTo(world.agents[a].x,world.agents[a].y);
+  ctx.lineTo(world.agents[b].x,world.agents[b].y);ctx.stroke()}
+ for(const a of world.agents){ctx.fillStyle=agentStatus(a);ctx.beginPath();
+  ctx.arc(a.x,a.y,a.id===selectedId?26:20,0,7);ctx.fill();
+  if(a.id===selectedId){ctx.strokeStyle="#fff";ctx.lineWidth=3;ctx.stroke()}
+  ctx.fillStyle="#08201f";ctx.font="bold 13px sans-serif";ctx.textAlign="center";
+  ctx.fillText(a.name,a.x,a.y+4);
+  ctx.fillStyle="#cfe8e6";ctx.font="11px sans-serif";
+  ctx.fillText(a.intention?a.intention.label:"",a.x,a.y+38)}
+ const c2=ctxOf("chart");if(c2){c2.fillStyle="#08201f";c2.fillRect(0,0,760,180);
+  c2.strokeStyle="#f59e0b";c2.lineWidth=3;c2.beginPath();
+  world.history.forEach((h,i)=>{const x=30+i*Math.max(4,700/Math.max(1,world.history.length-1||1));
+   const y=160-h.accuracy*140;i?c2.lineTo(x,y):c2.moveTo(x,y)});c2.stroke();
+  c2.fillStyle="#cfe8e6";c2.font="13px sans-serif";c2.textAlign="left";
+  c2.fillText("信念準確率歷史（0–100%）",30,20)}}
+function renderDetail(){const a=world.agents[selectedId];if(!a)return;
+ $("agentTitle").textContent="NPC 詳情："+a.name;
+ const rows=PROPS.map(p=>{const b=a.beliefs[p.key];const ok=beliefCorrect(world,a,p.key);
+  return"<tr><td>"+p.label+"</td><td>"+esc(b.value)+"</td><td>"+Math.round(b.confidence*100)+"%</td><td>"+esc(b.source)
+   +'</td><td><span class="badge '+(ok?"true":"false")+'">'+(ok?"正確":"錯誤信念")+"</span></td></tr>"}).join("");
+ const utils=actionUtilities(world,a).map(u=>"<tr><td>"+esc(u.label)+"</td><td>"+u.utility+"</td></tr>").join("");
+ const second=Object.keys(a.secondOrder).map(id=>{const o=world.agents[+id];
+   const pred=predictOtherAction(world,a,+id);
+   return"<tr><td>"+esc(o.name)+"</td><td>"+esc(JSON.stringify(Object.fromEntries(
+     Object.entries(a.secondOrder[id]).map(([k,v])=>[k,v.value]))))
+     +"</td><td>"+(pred?esc(pred.label):"—")+"</td></tr>"}).join("");
+ $("agentDetail").innerHTML=
+  "<p>慾望：財富 "+a.desires.wealth+"／安全 "+a.desires.safety+"／社交 "+a.desires.social
+  +"；信任傾向 "+a.trust+"；八卦傾向 "+a.gossip+"</p>"
+  +"<p><b>目前意圖：</b>"+esc(a.intention?a.intention.label:"無")+"（效用 "+(a.intention?a.intention.utility:"—")+"）</p>"
+  +"<h3>一階信念</h3><table><tr><th>命題</th><th>相信</th><th>信心</th><th>來源</th><th>對照真相</th></tr>"+rows+"</table>"
+  +"<h3>行動效用（BDI 審議）</h3><table><tr><th>行動</th><th>效用</th></tr>"+utils+"</table>"
+  +"<h3>二階信念（我認為對方相信…）與預測其行動</h3>"
+  +(second?"<table><tr><th>對方</th><th>我認為他相信</th><th>預測行動</th></tr>"+second+"</table>":"<p>尚無交談紀錄。</p>")}
+function render(){if(!world)return;const m=metrics(world);
+ $("sTick").textContent=world.tick;$("sAcc").textContent=Math.round(m.accuracy*100)+"%";
+ $("sFalse").textContent=m.falseCount+" / "+world.agents.length;
+ $("sSecond").textContent=m.secondOrder==null?"—":Math.round(m.secondOrder*100)+"%";
+ $("worldTruth").textContent="🌍 世界真相：寶藏在「"+world.truth.treasure+"」；橋"+(world.truth.bridge_safe?"安全":"不安全")
+  +"；祭典在 "+world.truth.festival_day+" 日。（NPC 未必知道！）";
+ $("log").innerHTML=world.log.slice(-40).map(l=>"<div>"+esc(l)+"</div>").join("");
+ draw();renderDetail()}
+function initFromUI(){world=createWorld({seed:+$("seed").value,count:+$("count").value,
+ trustThreshold:+$("trust").value,deformRate:+$("deform").value});
+ selectedId=0;$("agentSel").innerHTML=world.agents.map(a=>'<option value="'+a.id+'">'+esc(a.name)+"</option>").join("");
+ render()}
+function bind(){if(window.__bound)return;if(!$("step"))return;window.__bound=true;
+ $("reset").onclick=initFromUI;
+ $("step").onclick=()=>{stepSimulation(world);render()};
+ $("step10").onclick=()=>{runSimulation(world,10);render()};
+ $("moveTreasure").onclick=()=>{secretMoveTreasure(world,null,[selectedId]);render()};
+ $("rumor").onclick=()=>{injectRumor(world,"bridge_safe",false,selectedId);render()};
+ $("truth").onclick=()=>{announceTruth(world);render()};
+ $("agentSel").onchange=()=>{selectedId=+$("agentSel").value;render()};
+ const canvas=$("graph");
+ if(canvas&&canvas.addEventListener)canvas.addEventListener("click",ev=>{
+  const rect=canvas.getBoundingClientRect();
+  const x=(ev.clientX-rect.left)/rect.width*760,y=(ev.clientY-rect.top)/rect.height*520;
+  let best=null,bd=1e9;for(const a of world.agents){const d=(a.x-x)**2+(a.y-y)**2;
+   if(d<bd){bd=d;best=a}}
+  if(best&&bd<1600){selectedId=best.id;$("agentSel").value=String(best.id);render()}});
+ initFromUI()}
+if(typeof document!=="undefined"){bind();if(document.readyState==="loading")document.addEventListener("DOMContentLoaded",()=>{if(!window.__bound)bind()})}
+window.__app={PLACES,PROPS,createRng,createWorld,stepSimulation,runSimulation,spreadRumor,
+ deformValue,receiveMessage,observe,secretMoveTreasure,announceTruth,injectRumor,
+ actionUtilities,deliberate,reconsider,predictOtherAction,beliefCorrect,falseBeliefAgents,
+ accuracy,secondOrderAccuracy,metrics,neighbors,getWorld:()=>world};
+</script></body></html>
